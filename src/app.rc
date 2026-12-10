@@ -1,0 +1,111 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include "resource.h"
+
+LANGUAGE LANG_CHINESE, SUBLANG_CHINESE_SIMPLIFIED
+IDI_PET ICON "../assets/sip.ico"
+ID_PET_OTTER   RCDATA "../assets/otter.png"
+ID_CLOUD_OTTER RCDATA "../assets/otter-cloud.png"
+ID_PET_CAT     RCDATA "../assets/cat.png"
+ID_CLOUD_CAT   RCDATA "../assets/cat-cloud.png"
+ID_PET_FROG    RCDATA "../assets/frog.png"
+ID_CLOUD_FROG  RCDATA "../assets/frog-cloud.png"
+207 RCDATA "../assets/sakura.png"
+208 RCDATA "../assets/sakura-cloud.png"
+209 RCDATA "../assets/mage.png"
+210 RCDATA "../assets/mage-cloud.png"
+211 RCDATA "../assets/dino.png"
+212 RCDATA "../assets/dino-cloud.png"
+213 RCDATA "../assets/bot.png"
+214 RCDATA "../assets/bot-cloud.png"
+215 RCDATA "../assets/whale.png"
+216 RCDATA "../assets/whale-cloud.png"
+217 RCDATA "../assets/fox.png"
+218 RCDATA "../assets/fox-cloud.png"
+219 RCDATA "../assets/jelly.png"
+220 RCDATA "../assets/jelly-cloud.png"
+221 RCDATA "../assets/rabbit.png"
+222 RCDATA "../assets/rabbit-cloud.png"
+223 RCDATA "../assets/mushroom.png"
+224 RCDATA "../assets/mushroom-cloud.png"
+1 RT_MANIFEST "app.manifest"
+
+IDD_SETTINGS DIALOGEX 0, 0, 420, 245
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN
+CAPTION "喝口水 · 桌宠设置"
+FONT 9, "Microsoft YaHei UI", 400, 0, 134
+BEGIN
+    LTEXT "喝口水", IDC_BRAND, 13, 16, 102, 25
+    CONTROL "", IDC_PREVIEW, "Static", SS_OWNERDRAW, 4, 64, 109, 88
+    CTEXT "焦糖水獭", IDC_SKIN_TITLE, 6, 160, 105, 17
+    PUSHBUTTON "预览提醒", 1083, 24, 182, 69, 19, BS_OWNERDRAW
+    LTEXT "By小白的路", IDC_AUTHOR, 13, 228, 96, 12
+    PUSHBUTTON "提醒规则", IDC_TAB_RULE, 129, 15, 80, 22, BS_OWNERDRAW
+    PUSHBUTTON "桌宠外观", IDC_TAB_SKIN, 217, 15, 80, 22, BS_OWNERDRAW
+    PUSHBUTTON "声音与启动", IDC_TAB_SOUND, 305, 15, 98, 22, BS_OWNERDRAW
+    COMBOBOX IDC_RULE, 131, 54, 167, 105, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL
+    PUSHBUTTON "新增", IDC_ADD_RULE, 305, 52, 46, 20, BS_OWNERDRAW
+    PUSHBUTTON "删除", IDC_REMOVE_RULE, 357, 52, 46, 20, BS_OWNERDRAW
+    AUTORADIOBUTTON "按间隔", IDC_INTERVAL_MODE, 132, 88, 55, 14, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "固定时刻", IDC_FIXED_MODE, 132, 113, 55, 14
+    EDITTEXT IDC_INTERVAL, 202, 85, 52, 18, ES_NUMBER | ES_CENTER | WS_GROUP
+    LTEXT "分钟", 1100, 260, 89, 32, 13
+    EDITTEXT IDC_TIMES, 202, 110, 199, 18, ES_AUTOHSCROLL
+    LTEXT "生效时段", 1101, 132, 144, 60, 13
+    EDITTEXT IDC_START, 202, 140, 62, 18, ES_CENTER
+    LTEXT "至", 1102, 270, 144, 17, 13
+    EDITTEXT IDC_END, 290, 140, 62, 18, ES_CENTER
+    LTEXT "提醒日期", 1103, 132, 177, 60, 13
+    AUTOCHECKBOX "一", 1020, 201, 175, 29, 15
+    AUTOCHECKBOX "二", 1021, 230, 175, 29, 15
+    AUTOCHECKBOX "三", 1022, 259, 175, 29, 15
+    AUTOCHECKBOX "四", 1023, 288, 175, 29, 15
+    AUTOCHECKBOX "五", 1024, 317, 175, 29, 15
+    AUTOCHECKBOX "六", 1025, 346, 175, 29, 15
+    AUTOCHECKBOX "日", 1026, 375, 175, 29, 15
+    LTEXT "内置套图", 1110, 132, 57, 60, 14
+    COMBOBOX IDC_SKIN, 201, 53, 200, 90, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "桌宠贴图", 1111, 132, 92, 59, 14
+    LTEXT "", IDC_PET_NAME, 201, 92, 96, 14, SS_ENDELLIPSIS | SS_NOPREFIX
+    PUSHBUTTON "选图…", IDC_PET_PICK, 305, 87, 46, 20, BS_OWNERDRAW
+    PUSHBUTTON "还原", IDC_PET_RESET, 357, 87, 46, 20, BS_OWNERDRAW
+    LTEXT "喝水气泡", 1112, 132, 127, 59, 14
+    LTEXT "", IDC_CLOUD_NAME, 201, 127, 96, 14, SS_ENDELLIPSIS | SS_NOPREFIX
+    PUSHBUTTON "选图…", IDC_CLOUD_PICK, 305, 122, 46, 20, BS_OWNERDRAW
+    PUSHBUTTON "还原", IDC_CLOUD_RESET, 357, 122, 46, 20, BS_OWNERDRAW
+    LTEXT "桌宠大小", 1113, 132, 165, 59, 14
+    COMBOBOX IDC_PET_SCALE, 201, 161, 200, 75, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "提醒音效", 1120, 132, 58, 60, 14
+    COMBOBOX IDC_TONE_FIRST, 210, 54, 190, 96, CBS_DROPDOWNLIST | WS_TABSTOP
+    LTEXT "提醒时长", 1121, 132, 96, 60, 14
+    EDITTEXT IDC_SECONDS, 210, 92, 52, 18, ES_NUMBER | ES_CENTER
+    LTEXT "秒，气泡和声音同时结束", 1122, 268, 96, 136, 14
+    AUTOCHECKBOX "登录 Windows 时自动启动", IDC_STARTUP, 132, 146, 260, 18
+    PUSHBUTTON "取消", IDCANCEL, 275, 212, 54, 22, BS_OWNERDRAW
+    PUSHBUTTON "保存设置", IDOK, 336, 212, 67, 22, BS_OWNERDRAW
+END
+
+1 VERSIONINFO
+ FILEVERSION 1,1,0,0
+ PRODUCTVERSION 1,1,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName", "小白的路"
+            VALUE "FileDescription", "喝口水 · 桌面喝水提醒"
+            VALUE "FileVersion", "1.1.0"
+            VALUE "ProductName", "喝口水"
+            VALUE "ProductVersion", "1.1.0"
+            VALUE "OriginalFilename", "喝口水.exe"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

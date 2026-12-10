@@ -1,0 +1,132 @@
+#include "prefs.h"
+#include "skins.h"
+#include <strsafe.h>
+#include <cwchar>
+
+static wchar_t ini[FileNameChars], directory[FileNameChars];
+static constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static constexpr wchar_t RunName[] = L"喝口水";
+static constexpr wchar_t LegacyRunName[] = L"YiKouShui.SipPet";
+
+void FormatTimes(const Rule& r, wchar_t* out, size_t length) {
+    *out = 0;
+    for (int i = 0; i < r.count; ++i) {
+        wchar_t item[12];
+        StringCchPrintfW(item, ARRAYSIZE(item), L"%s%02d:%02d", i ? L", " : L"", r.times[i]/60, r.times[i]%60);
+        StringCchCatW(out, length, item);
+    }
+}
+
+static int Number(const wchar_t* key, int fallback, int low, int high, const wchar_t* section = L"SipPet") {
+    wchar_t text[32];
+    if (!GetPrivateProfileStringW(section, key, L"", text, ARRAYSIZE(text), ini)) return fallback;
+    wchar_t* end = nullptr;
+    long long value = _wcstoi64(text, &end, 10);
+    return end != text && !*end && value >= low && value <= high ? (int)value : fallback;
+}
+
+bool OpenPreferences(Preferences& p) {
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", directory, ARRAYSIZE(directory));
+    if (!n || n >= ARRAYSIZE(directory) || FAILED(StringCchCatW(directory, ARRAYSIZE(directory), L"\\SipPet")))
+        return false;
+    if (!CreateDirectoryW(directory, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+    if (FAILED(StringCchPrintfW(ini, ARRAYSIZE(ini), L"%s\\settings.ini", directory))) return false;
+    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return false;
+    p.ruleCount = Number(L"ruleCount", 1, 1, MaxRules);
+    for (int i = 0; i < p.ruleCount; ++i) {
+        auto& r = p.rules[i];
+        wchar_t section[16], text[512];
+        StringCchPrintfW(section, ARRAYSIZE(section), L"Rule%d", i + 1);
+        r.fixed = Number(L"fixed", 0, 0, 1, section) != 0;
+        r.interval = Number(L"interval", r.interval, 1, 1440, section);
+        r.weekdays = Number(L"weekdays", r.weekdays, 1, 127, section);
+        GetPrivateProfileStringW(section, L"start", L"", text, ARRAYSIZE(text), ini);
+        ParseClock(text, r.start);
+        GetPrivateProfileStringW(section, L"end", L"", text, ARRAYSIZE(text), ini);
+        ParseClock(text, r.end);
+        GetPrivateProfileStringW(section, L"times", L"", text, ARRAYSIZE(text), ini);
+        ParseTimes(text, r);
+    }
+    p.skin = Number(L"skin", p.skin, 0, SkinCount - 1);
+    p.size = Number(L"size", p.size, 0, 2);
+    p.seconds = Number(L"seconds", p.seconds, 1, 300);
+    p.tone = (Tone)Number(L"tone", (int)Tone::Droplet, (int)Tone::Silent, (int)Tone::Marimba);
+    p.startupInitialized = Number(L"startupInitialized", 0, 0, 1) != 0;
+    p.paused = Number(L"paused", 0, 0, 1) != 0;
+    p.x = Number(L"x", CW_USEDEFAULT, -1000000, 1000000);
+    p.y = Number(L"y", CW_USEDEFAULT, -1000000, 1000000);
+    GetPrivateProfileStringW(L"SipPet", L"pet", L"", p.petFile, ARRAYSIZE(p.petFile), ini);
+    GetPrivateProfileStringW(L"SipPet", L"cloud", L"", p.cloudFile, ARRAYSIZE(p.cloudFile), ini);
+    return true;
+}
+
+bool SavePreferences(const Preferences& p) {
+    if (!ini[0]) return false;
+    wchar_t text[2*FileNameChars + 512 + MaxRules*384], temp[FileNameChars];
+    wchar_t* next;
+    size_t left;
+    HRESULT hr = StringCchPrintfExW(text, ARRAYSIZE(text), &next, &left, 0,
+        L"\xfeff[SipPet]\r\nruleCount=%d\r\nskin=%d\r\nsize=%d\r\n"
+        L"seconds=%d\r\ntone=%d\r\nstartupInitialized=%d\r\npaused=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
+        p.ruleCount, p.skin, p.size, p.seconds, (int)p.tone, p.startupInitialized,
+        p.paused, p.x, p.y, p.petFile, p.cloudFile);
+    for (int i = 0; SUCCEEDED(hr) && i < p.ruleCount; ++i) {
+        const auto& r = p.rules[i];
+        wchar_t times[256];
+        FormatTimes(r, times, ARRAYSIZE(times));
+        hr = StringCchPrintfExW(next, left, &next, &left, 0,
+            L"\r\n[Rule%d]\r\nfixed=%d\r\ninterval=%d\r\nweekdays=%d\r\n"
+            L"start=%02d:%02d\r\nend=%02d:%02d\r\ntimes=%s\r\n", i+1,
+            r.fixed, r.interval, r.weekdays, r.start/60, r.start%60, r.end/60, r.end%60, times);
+    }
+    if (FAILED(hr) || FAILED(StringCchPrintfW(temp, ARRAYSIZE(temp), L"%s.new", ini))) return false;
+    HANDLE file = CreateFileW(temp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    DWORD length = (DWORD)(wcslen(text) * sizeof(wchar_t)), written = 0;
+    bool ok = WriteFile(file, text, length, &written, nullptr) && written == length;
+    CloseHandle(file);
+    if (ok && MoveFileExW(temp, ini, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+    DeleteFileW(temp);
+    return false;
+}
+
+static bool HasRunEntry(const wchar_t* name) {
+    DWORD bytes = 0;
+    return RegGetValueW(HKEY_CURRENT_USER, RunKey, name, RRF_RT_REG_SZ, nullptr, nullptr, &bytes) == ERROR_SUCCESS && bytes > sizeof(wchar_t);
+}
+
+bool StartupEnabled() {
+    return HasRunEntry(RunName) || HasRunEntry(LegacyRunName);
+}
+
+static bool DeleteRunEntry(const wchar_t* name) {
+    LSTATUS s = RegDeleteKeyValueW(HKEY_CURRENT_USER, RunKey, name);
+    return s == ERROR_SUCCESS || s == ERROR_FILE_NOT_FOUND || s == ERROR_PATH_NOT_FOUND;
+}
+
+bool SetStartup(bool enabled) {
+    if (!enabled) {
+        return DeleteRunEntry(RunName) && DeleteRunEntry(LegacyRunName);
+    }
+    wchar_t exe[FileNameChars], command[FileNameChars + 16];
+    DWORD n = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    if (!n || n >= ARRAYSIZE(exe)) return false;
+    StringCchPrintfW(command, ARRAYSIZE(command), L"\"%s\" --login", exe);
+    wchar_t existing[ARRAYSIZE(command)];
+    DWORD bytes = sizeof(existing);
+    if (RegGetValueW(HKEY_CURRENT_USER, RunKey, RunName, RRF_RT_REG_SZ, nullptr, existing, &bytes) != ERROR_SUCCESS ||
+        wcscmp(command, existing) != 0) {
+        if (RegSetKeyValueW(HKEY_CURRENT_USER, RunKey, RunName, REG_SZ, command,
+            (DWORD)((wcslen(command)+1) * sizeof(wchar_t))) != ERROR_SUCCESS) return false;
+    }
+    return !HasRunEntry(LegacyRunName) || DeleteRunEntry(LegacyRunName);
+}
+
+bool InitializeStartup(Preferences& p) {
+    // Refresh the path of an enabled installation after a move. Once the
+    // default has been applied, a deleted Run entry is an opt-out.
+    if (p.startupInitialized) return !StartupEnabled() || SetStartup(true);
+    if (!SetStartup(true)) return false;
+    p.startupInitialized = true;
+    return SavePreferences(p);
+}
