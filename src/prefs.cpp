@@ -33,7 +33,7 @@ bool OpenPreferences(Preferences& p) {
     if (!CreateDirectoryW(directory, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     if (FAILED(StringCchPrintfW(ini, ARRAYSIZE(ini), L"%s\\settings.ini", directory))) return false;
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return false;
-    p.configVersion = Number(L"version", 1, 1, 2);
+    p.configVersion = Number(L"version", 1, 1, 3);
     p.ruleCount = Number(L"ruleCount", 1, 1, MaxRules);
     for (int i = 0; i < p.ruleCount; ++i) {
         auto& r = p.rules[i];
@@ -49,15 +49,25 @@ bool OpenPreferences(Preferences& p) {
         GetPrivateProfileStringW(section, L"times", L"", text, ARRAYSIZE(text), ini);
         ParseTimes(text, r);
     }
-    p.skin = Number(L"skin", p.skin, 0, SkinCount - 1);
+    int legacySkin = Number(L"skin", p.petSkin, 0, SkinCount - 1);
+    if (p.configVersion < 3) {
+        p.petSkin = legacySkin;
+        p.cloudSkin = legacySkin;
+    } else {
+        p.petSkin = Number(L"petSkin", legacySkin, 0, SkinCount - 1);
+        p.cloudSkin = Number(L"cloudSkin", legacySkin, 0, SkinCount - 1);
+    }
     p.size = Number(L"size", p.size, 0, 2);
+    p.petOpacity = Number(L"petOpacity", p.petOpacity, 20, 100);
     p.seconds = Number(L"seconds", p.seconds, 1, 300);
-    p.tone = (Tone)Number(L"tone", (int)Tone::Droplet, (int)Tone::Silent, (int)Tone::Marimba);
+    p.tone = (Tone)Number(L"tone", (int)p.tone, (int)Tone::Silent, (int)Tone::Marimba);
     p.bubbleEffect = Number(L"bubbleEffect", p.bubbleEffect, 0, 3);
     p.animationMs = Number(L"animationMs", p.animationMs, 200, 3000);
     if (p.configVersion < 2) p.seconds = 12;
+    if (p.configVersion < 3 && p.tone == Tone::Droplet) p.tone = Tone::Marimba;
     p.startupInitialized = Number(L"startupInitialized", 0, 0, 1) != 0;
     p.paused = Number(L"paused", 0, 0, 1) != 0;
+    p.clickThrough = Number(L"clickThrough", 0, 0, 1) != 0;
     p.x = Number(L"x", CW_USEDEFAULT, -1000000, 1000000);
     p.y = Number(L"y", CW_USEDEFAULT, -1000000, 1000000);
     GetPrivateProfileStringW(L"SipPet", L"pet", L"", p.petFile, ARRAYSIZE(p.petFile), ini);
@@ -71,11 +81,13 @@ bool SavePreferences(const Preferences& p) {
     wchar_t* next;
     size_t left;
     HRESULT hr = StringCchPrintfExW(text, ARRAYSIZE(text), &next, &left, 0,
-        L"\xfeff[SipPet]\r\nversion=2\r\nruleCount=%d\r\nskin=%d\r\nsize=%d\r\n"
+        L"\xfeff[SipPet]\r\nversion=3\r\nruleCount=%d\r\npetSkin=%d\r\ncloudSkin=%d\r\nsize=%d\r\n"
+        L"petOpacity=%d\r\n"
         L"seconds=%d\r\ntone=%d\r\nbubbleEffect=%d\r\nanimationMs=%d\r\n"
-        L"startupInitialized=%d\r\npaused=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
-        p.ruleCount, p.skin, p.size, p.seconds, (int)p.tone, p.bubbleEffect, p.animationMs,
-        p.startupInitialized, p.paused, p.x, p.y, p.petFile, p.cloudFile);
+        L"startupInitialized=%d\r\npaused=%d\r\nclickThrough=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
+        p.ruleCount, p.petSkin, p.cloudSkin, p.size, p.petOpacity,
+        p.seconds, (int)p.tone, p.bubbleEffect, p.animationMs,
+        p.startupInitialized, p.paused, p.clickThrough, p.x, p.y, p.petFile, p.cloudFile);
     for (int i = 0; SUCCEEDED(hr) && i < p.ruleCount; ++i) {
         const auto& r = p.rules[i];
         wchar_t times[256];

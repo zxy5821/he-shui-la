@@ -1,4 +1,5 @@
 #include "prefs.h"
+#include "bubble_animation.h"
 #include "resource.h"
 #include "settings.h"
 #include "sticker.h"
@@ -16,7 +17,7 @@ constexpr wchar_t PetClass[] = L"YiKouShui.SipPet";
 constexpr wchar_t CloudClass[] = L"YiKouShui.SipCloud";
 constexpr wchar_t AppName[] = L"喝水啦";
 enum : UINT { TrayMessage = WM_APP+1, RefreshLayout };
-enum : UINT { CmdNow = 4001, CmdPause, CmdSettings, CmdExit };
+enum : UINT { CmdNow = 4001, CmdPause, CmdClickThrough, CmdSettings, CmdExit };
 enum : UINT_PTR { DueTimer = 1, HideTimer, AnimationTimer };
 
 struct Layout {
@@ -32,6 +33,7 @@ POINT cloudPosition;
 SIZE cloudSize;
 UINT taskbarCreated;
 bool trayAdded, sessionRegistered, locked, suspended, dragging, dragged, menuOpen;
+bool cloudShown;
 POINT grabOffset;
 time_t due;
 ULONGLONG hideAt;
@@ -47,23 +49,33 @@ RECT WorkArea(HMONITOR monitor) {
 }
 
 POINT KeepOnScreen(POINT p, const Layout& shape, const RECT& work) {
-    // Reserve room for the cloud even while it is hidden. A reminder never
-    // moves the pet or flips to the other side at a monitor edge.
-    LONG right = work.right - max(shape.pet.cx, shape.cloudOffset.x + shape.cloud.cx);
-    LONG top = work.top - shape.cloudOffset.y;
+    LONG right = work.right - shape.pet.cx;
     p.x = max(work.left, min(p.x, right));
-    p.y = max(top, min(p.y, work.bottom - shape.pet.cy));
+    p.y = max(work.top, min(p.y, work.bottom - shape.pet.cy));
     return p;
 }
 
+POINT CloudSpot(POINT petPosition, const Layout& shape, const RECT& work) {
+    POINT cloudPoint{petPosition.x + shape.cloudOffset.x, petPosition.y + shape.cloudOffset.y};
+    if (cloudPoint.x + shape.cloud.cx > work.right)
+        cloudPoint.x = petPosition.x + shape.pet.cx - shape.cloud.cx;
+    cloudPoint.x = max(work.left, min(cloudPoint.x, max(work.left, work.right - shape.cloud.cx)));
+    cloudPoint.y = max(work.top, min(cloudPoint.y, max(work.top, work.bottom - shape.cloud.cy)));
+    return cloudPoint;
+}
+
 void MovePet(POINT target, HMONITOR monitor) {
-    POINT p = KeepOnScreen(target, layout, WorkArea(monitor));
-    if (p.x == prefs.x && p.y == prefs.y) return;
+    RECT work = WorkArea(monitor);
+    POINT p = KeepOnScreen(target, layout, work);
+    POINT cloudPoint = CloudSpot(p, layout, work);
+    if (p.x == prefs.x && p.y == prefs.y &&
+        cloudPoint.x == cloudPosition.x && cloudPoint.y == cloudPosition.y) return;
     prefs.x = p.x;
     prefs.y = p.y;
+    cloudPosition = cloudPoint;
     constexpr UINT flags = SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER;
     SetWindowPos(pet, nullptr, p.x, p.y, 0, 0, flags);
-    SetWindowPos(cloud, nullptr, p.x+layout.cloudOffset.x, p.y+layout.cloudOffset.y, 0, 0, flags);
+    SetWindowPos(cloud, nullptr, cloudPoint.x, cloudPoint.y, 0, 0, flags);
 }
 
 HBITMAP Artwork(const wchar_t* path, int id, SIZE box) {
@@ -83,13 +95,15 @@ bool RefreshArtwork() {
     if (firstPosition) p = {work.right - shape.cloudOffset.x - shape.cloud.cx - side/8,
                             work.bottom - side - side/8};
     p = KeepOnScreen(p, shape, work);
-    POINT cloudPoint{p.x+shape.cloudOffset.x, p.y+shape.cloudOffset.y};
-    int id = ID_PET_OTTER + 2*prefs.skin;
-    HBITMAP a = Artwork(prefs.petFile, id, shape.pet);
-    HBITMAP b = Artwork(prefs.cloudFile, id+1, shape.cloud);
+    POINT cloudPoint = CloudSpot(p, shape, work);
+    int petId = ID_PET_OTTER + 2*prefs.petSkin;
+    int cloudId = ID_PET_OTTER + 2*prefs.cloudSkin + 1;
+    HBITMAP a = Artwork(prefs.petFile, petId, shape.pet);
+    HBITMAP b = Artwork(prefs.cloudFile, cloudId, shape.cloud);
     if (cloudBitmap) DeleteObject(cloudBitmap);
     cloudBitmap = b;
-    bool ok = a && cloudBitmap && PaintSticker(pet, a, p, shape.pet) &&
+    BYTE petAlpha = (BYTE)(255 * max(20, min(100, prefs.petOpacity)) / 100);
+    bool ok = a && cloudBitmap && PaintSticker(pet, a, p, shape.pet, petAlpha) &&
               PaintSticker(cloud, cloudBitmap, cloudPoint, shape.cloud);
     if (a) DeleteObject(a);
     if (ok) {
@@ -105,13 +119,19 @@ bool RefreshArtwork() {
     return ok;
 }
 
+void SetCloudShown(bool show) {
+    if (!cloud || cloudShown == show) return;
+    ShowWindow(cloud, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+    cloudShown = show;
+}
+
 void Dismiss() {
     StopTone();
     hideAt = 0;
     animating = false;
     KillTimer(pet, HideTimer);
     KillTimer(pet, AnimationTimer);
-    if (cloud) ShowWindow(cloud, SW_HIDE);
+    SetCloudShown(false);
     if (previewTarget) {
         HWND previous = previewTarget;
         previewTarget = nullptr;
@@ -128,38 +148,51 @@ void ShowReminder(UINT seconds, Tone tone, HWND preview = nullptr) {
     if (preview) {
         previewTarget = preview;
         SendMessageW(preview, PreviewVisible, TRUE, 0);
-    } else if (!SetWindowPos(cloud, HWND_TOPMOST, 0, 0, 0, 0,
-                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW)) return;
+        SendMessageW(preview, PreviewFrame, startOpacity, prefs.bubbleEffect == 3);
+        animating = prefs.bubbleEffect != 3;
+        if (animating) {
+            animationStart = GetTickCount64();
+            SetTimer(pet, AnimationTimer, 33, nullptr);
+        }
+    } else {
+        SetWindowPos(cloud, HWND_TOPMOST, cloudPosition.x, cloudPosition.y,
+                     cloudSize.cx, cloudSize.cy, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        SetCloudShown(prefs.bubbleEffect == 3);
+        if (prefs.bubbleEffect != 3) {
+            animationStart = GetTickCount64();
+            animating = true;
+            SetTimer(pet, AnimationTimer, 33, nullptr);
+        }
+    }
     hideAt = GetTickCount64() + seconds*1000ULL;
     if (!SetTimer(pet, HideTimer, seconds*1000, nullptr)) { Dismiss(); return; }
-    if (prefs.bubbleEffect != 3) {
-        animationStart = GetTickCount64();
-        animating = true;
-        SetTimer(pet, AnimationTimer, 33, nullptr);
-    }
     StartTone(tone);
 }
 
 void RepaintReminder(ULONGLONG now) {
     if (!animating || !cloudBitmap) return;
     ULONGLONG elapsed = now - animationStart;
-    int fade = max(200, prefs.animationMs);
-    double progress = min(1.0, double(elapsed) / fade);
-    int alpha = (int)(255.0 * progress * progress * (3.0 - 2.0 * progress));
-    if (progress >= 1.0) {
-        if (prefs.bubbleEffect == 2) {
-            alpha = 255;
-            animating = false;
-            KillTimer(pet, AnimationTimer);
-        } else {
-            int period = prefs.bubbleEffect == 1 ? 1050 : 1450;
-            int phase = (int)((elapsed - fade) % period);
-            int depth = prefs.bubbleEffect == 1 ? 88 : 30;
-            int triangle = abs(phase * 2 - period);
-            alpha = 255 - depth * triangle / period;
-        }
+    auto frame = bubble_animation::At(elapsed, prefs.bubbleEffect, prefs.animationMs);
+    if (previewTarget) {
+        SendMessageW(previewTarget, PreviewFrame, frame.alpha, frame.visible);
+        return;
     }
-    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, (BYTE)alpha);
+    if (!frame.visible || frame.alpha == 0) {
+        SetCloudShown(false);
+        return;
+    }
+    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, frame.alpha);
+    SetCloudShown(true);
+}
+
+void ApplyClickThrough(HWND window) {
+    if (!window) return;
+    LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (prefs.clickThrough) style |= WS_EX_TRANSPARENT;
+    else style &= ~WS_EX_TRANSPARENT;
+    SetWindowLongPtrW(window, GWL_EXSTYLE, style);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 }
 
 void StatusText(wchar_t* text, size_t length) {
@@ -239,7 +272,10 @@ void Menu(POINT where) {
     AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CmdNow, L"现在提醒");
-    AppendMenuW(menu, MF_STRING, CmdPause, prefs.paused ? L"继续提醒" : L"暂停提醒");
+    AppendMenuW(menu, MF_STRING | (prefs.paused ? MF_CHECKED : MF_UNCHECKED),
+                CmdPause, L"暂停提醒");
+    AppendMenuW(menu, MF_STRING | (prefs.clickThrough ? MF_CHECKED : MF_UNCHECKED),
+                CmdClickThrough, L"鼠标穿透");
     AppendMenuW(menu, MF_STRING, CmdSettings, L"设置…");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, CmdExit, L"退出桌宠");
@@ -260,6 +296,9 @@ POINT MenuPoint(LPARAM packed) {
 LRESULT CALLBACK CloudProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        if (prefs.clickThrough) return HTTRANSPARENT;
+        break;
     case WM_LBUTTONUP: case WM_CLOSE: Dismiss(); return 0;
     case WM_CONTEXTMENU: Menu(MenuPoint(lp)); return 0;
     }
@@ -270,6 +309,9 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg && msg == taskbarCreated && pet) { Tray(true); return 0; }
     switch (msg) {
     case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+    case WM_NCHITTEST:
+        if (prefs.clickThrough) return HTTRANSPARENT;
+        break;
     case WM_LBUTTONDOWN: {
         POINT cursor;
         GetCursorPos(&cursor);
@@ -317,6 +359,13 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             Schedule();
             if (!SavePreferences(prefs))
                 MessageBoxW(h, L"本次提醒状态已更新，但未能写入本地设置。", AppName, MB_ICONWARNING);
+            break;
+        case CmdClickThrough:
+            prefs.clickThrough = !prefs.clickThrough;
+            ApplyClickThrough(pet);
+            ApplyClickThrough(cloud);
+            if (!SavePreferences(prefs))
+                MessageBoxW(h, L"鼠标穿透状态已更新，但未能写入本地设置。", AppName, MB_ICONWARNING);
             break;
         case CmdExit: PostMessageW(h, WM_CLOSE, 0, 0); break;
         }
@@ -416,7 +465,10 @@ bool CreateStickers(HINSTANCE instance) {
     pet = CreateWindowExW(flags, PetClass, AppName, WS_POPUP, x, y, 1, 1, nullptr, nullptr, instance, nullptr);
     if (!pet) return false;
     cloud = CreateWindowExW(flags, CloudClass, L"该喝水啦~", WS_POPUP, x, y, 1, 1, pet, nullptr, instance, nullptr);
-    return cloud && RefreshArtwork();
+    if (!cloud || !RefreshArtwork()) return false;
+    ApplyClickThrough(pet);
+    ApplyClickThrough(cloud);
+    return true;
 }
 }
 
@@ -446,10 +498,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         Tray(true);
         ShowWindow(pet, SW_SHOWNOACTIVATE);
         if (!InitializeStartup(prefs))
-            MessageBoxW(pet, L"未能保存登录启动设置。可以在「声音与启动」中重新设置。", AppName, MB_ICONWARNING);
-        if (prefs.configVersion < 2) {
+            MessageBoxW(pet, L"未能保存登录启动设置。可以在「提醒效果」中重新设置。", AppName, MB_ICONWARNING);
+        if (prefs.configVersion < 3) {
             SavePreferences(prefs);
-            prefs.configVersion = 2;
+            prefs.configVersion = 3;
         }
         if (!known) {
             if (wcscmp(commandLine, L"--login")) ShowReminder(prefs.seconds, prefs.tone);

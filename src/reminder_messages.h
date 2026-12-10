@@ -6,3 +6,4 @@
 constexpr UINT BeginPreview = WM_APP + 10; // wp: seconds, lp: Tone
 constexpr UINT EndPreview = WM_APP + 11;
 constexpr UINT PreviewVisible = WM_APP + 12; // wp: whether the cloud is showing
+constexpr UINT PreviewFrame = WM_APP + 13; // wp: opacity, lp: whether the cloud is visible

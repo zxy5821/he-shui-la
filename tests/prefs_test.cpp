@@ -12,6 +12,7 @@ int wmain() {
     assert(SetEnvironmentVariableW(L"LOCALAPPDATA", work));
     Preferences p;
     assert(!OpenPreferences(p));
+    assert(p.tone == Tone::Marimba && p.petOpacity == 100);
     p.ruleCount = 2;
     p.rules[0].interval = 17;
     p.rules[1].fixed = true;
@@ -19,8 +20,12 @@ int wmain() {
     assert(ParseTimes(L"10:05，15:30", p.rules[1]));
     p.x = -2810;
     p.y = 208;
-    p.skin = 2;
+    p.petSkin = 2;
+    p.cloudSkin = 5;
+    p.petOpacity = 64;
+    p.tone = Tone::Chime;
     p.paused = true;
+    p.clickThrough = true;
     StringCchCopyW(p.cloudFile, ARRAYSIZE(p.cloudFile), L"C:\\贴图 素材\\棉花糖.png");
     assert(SavePreferences(p));
     Preferences roundTrip;
@@ -28,11 +33,22 @@ int wmain() {
     assert(roundTrip.ruleCount == 2 && roundTrip.rules[0].interval == 17);
     assert(roundTrip.rules[1].fixed && roundTrip.rules[1].weekdays == 96);
     assert(roundTrip.rules[1].count == 2 && roundTrip.rules[1].times[0] == 605 && roundTrip.rules[1].times[1] == 930);
-    assert(roundTrip.x == -2810 && roundTrip.y == 208 && roundTrip.paused && roundTrip.skin == 2);
+    assert(roundTrip.x == -2810 && roundTrip.y == 208 && roundTrip.paused);
+    assert(roundTrip.petSkin == 2 && roundTrip.cloudSkin == 5);
+    assert(roundTrip.petOpacity == 64 && roundTrip.tone == Tone::Chime && roundTrip.clickThrough);
     assert(!wcscmp(roundTrip.cloudFile, p.cloudFile));
-    assert(roundTrip.configVersion == 2 && roundTrip.bubbleEffect == 0 && roundTrip.animationMs == 800);
+    assert(roundTrip.configVersion == 3 && roundTrip.bubbleEffect == 0 && roundTrip.animationMs == 800);
     p.seconds = 29;
     assert(SavePreferences(p) && OpenPreferences(roundTrip) && roundTrip.seconds == 29);
+
+    // Version 2 shared one skin selection and used Droplet as the inherited default.
+    assert(WritePrivateProfileStringW(L"SipPet", L"version", L"2", L"SipPet\\settings.ini"));
+    assert(WritePrivateProfileStringW(L"SipPet", L"skin", L"7", L"SipPet\\settings.ini"));
+    assert(WritePrivateProfileStringW(L"SipPet", L"tone", L"1", L"SipPet\\settings.ini"));
+    Preferences migrated;
+    assert(OpenPreferences(migrated));
+    assert(migrated.petSkin == 7 && migrated.cloudSkin == 7);
+    assert(migrated.tone == Tone::Marimba);
 
     // Redirect HKCU for this test process. The account's real Run key is untouched.
     wchar_t name[100];
