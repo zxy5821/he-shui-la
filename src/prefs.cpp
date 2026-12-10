@@ -5,7 +5,8 @@
 
 static wchar_t ini[FileNameChars], directory[FileNameChars];
 static constexpr wchar_t RunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static constexpr wchar_t RunName[] = L"喝口水";
+static constexpr wchar_t RunName[] = L"喝水啦";
+static constexpr wchar_t PreviousRunName[] = L"喝口水";
 static constexpr wchar_t LegacyRunName[] = L"YiKouShui.SipPet";
 
 void FormatTimes(const Rule& r, wchar_t* out, size_t length) {
@@ -32,6 +33,7 @@ bool OpenPreferences(Preferences& p) {
     if (!CreateDirectoryW(directory, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     if (FAILED(StringCchPrintfW(ini, ARRAYSIZE(ini), L"%s\\settings.ini", directory))) return false;
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return false;
+    p.configVersion = Number(L"version", 1, 1, 2);
     p.ruleCount = Number(L"ruleCount", 1, 1, MaxRules);
     for (int i = 0; i < p.ruleCount; ++i) {
         auto& r = p.rules[i];
@@ -51,6 +53,9 @@ bool OpenPreferences(Preferences& p) {
     p.size = Number(L"size", p.size, 0, 2);
     p.seconds = Number(L"seconds", p.seconds, 1, 300);
     p.tone = (Tone)Number(L"tone", (int)Tone::Droplet, (int)Tone::Silent, (int)Tone::Marimba);
+    p.bubbleEffect = Number(L"bubbleEffect", p.bubbleEffect, 0, 3);
+    p.animationMs = Number(L"animationMs", p.animationMs, 200, 3000);
+    if (p.configVersion < 2) p.seconds = 12;
     p.startupInitialized = Number(L"startupInitialized", 0, 0, 1) != 0;
     p.paused = Number(L"paused", 0, 0, 1) != 0;
     p.x = Number(L"x", CW_USEDEFAULT, -1000000, 1000000);
@@ -66,10 +71,11 @@ bool SavePreferences(const Preferences& p) {
     wchar_t* next;
     size_t left;
     HRESULT hr = StringCchPrintfExW(text, ARRAYSIZE(text), &next, &left, 0,
-        L"\xfeff[SipPet]\r\nruleCount=%d\r\nskin=%d\r\nsize=%d\r\n"
-        L"seconds=%d\r\ntone=%d\r\nstartupInitialized=%d\r\npaused=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
-        p.ruleCount, p.skin, p.size, p.seconds, (int)p.tone, p.startupInitialized,
-        p.paused, p.x, p.y, p.petFile, p.cloudFile);
+        L"\xfeff[SipPet]\r\nversion=2\r\nruleCount=%d\r\nskin=%d\r\nsize=%d\r\n"
+        L"seconds=%d\r\ntone=%d\r\nbubbleEffect=%d\r\nanimationMs=%d\r\n"
+        L"startupInitialized=%d\r\npaused=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
+        p.ruleCount, p.skin, p.size, p.seconds, (int)p.tone, p.bubbleEffect, p.animationMs,
+        p.startupInitialized, p.paused, p.x, p.y, p.petFile, p.cloudFile);
     for (int i = 0; SUCCEEDED(hr) && i < p.ruleCount; ++i) {
         const auto& r = p.rules[i];
         wchar_t times[256];
@@ -96,7 +102,7 @@ static bool HasRunEntry(const wchar_t* name) {
 }
 
 bool StartupEnabled() {
-    return HasRunEntry(RunName) || HasRunEntry(LegacyRunName);
+    return HasRunEntry(RunName) || HasRunEntry(PreviousRunName) || HasRunEntry(LegacyRunName);
 }
 
 static bool DeleteRunEntry(const wchar_t* name) {
@@ -106,7 +112,7 @@ static bool DeleteRunEntry(const wchar_t* name) {
 
 bool SetStartup(bool enabled) {
     if (!enabled) {
-        return DeleteRunEntry(RunName) && DeleteRunEntry(LegacyRunName);
+        return DeleteRunEntry(RunName) && DeleteRunEntry(PreviousRunName) && DeleteRunEntry(LegacyRunName);
     }
     wchar_t exe[FileNameChars], command[FileNameChars + 16];
     DWORD n = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
@@ -119,7 +125,8 @@ bool SetStartup(bool enabled) {
         if (RegSetKeyValueW(HKEY_CURRENT_USER, RunKey, RunName, REG_SZ, command,
             (DWORD)((wcslen(command)+1) * sizeof(wchar_t))) != ERROR_SUCCESS) return false;
     }
-    return !HasRunEntry(LegacyRunName) || DeleteRunEntry(LegacyRunName);
+    return (!HasRunEntry(PreviousRunName) || DeleteRunEntry(PreviousRunName)) &&
+           (!HasRunEntry(LegacyRunName) || DeleteRunEntry(LegacyRunName));
 }
 
 bool InitializeStartup(Preferences& p) {

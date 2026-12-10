@@ -26,8 +26,8 @@ if not "%status%"=="0" goto finish
 pushd "%work%" || exit /b 1
 cl /nologo /utf-8 /std:c++17 /W4 /O1 /GL /Gy /Gw /MT /GR- /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN ^
   "%project%src\app.cpp" "%project%src\rules.cpp" "%project%src\prefs.cpp" "%project%src\settings.cpp" "%project%src\sticker.cpp" "%project%src\sound.cpp" app.res ^
-  /Fe:"%project%喝口水.exe" /link /NOLOGO /SUBSYSTEM:WINDOWS /MANIFEST:NO /LTCG /INCREMENTAL:NO /OPT:REF /OPT:ICF ^
-  /NODEFAULTLIB:libucrt.lib ucrt.lib user32.lib gdi32.lib msimg32.lib shell32.lib comdlg32.lib comctl32.lib ole32.lib windowscodecs.lib advapi32.lib wtsapi32.lib winmm.lib
+  /Fe:"%project%喝水啦.exe" /link /NOLOGO /SUBSYSTEM:WINDOWS /MANIFEST:NO /LTCG /INCREMENTAL:NO /OPT:REF /OPT:ICF ^
+  /NODEFAULTLIB:libucrt.lib ucrt.lib user32.lib gdi32.lib msimg32.lib shell32.lib comdlg32.lib comctl32.lib ole32.lib windowscodecs.lib advapi32.lib wtsapi32.lib winmm.lib uxtheme.lib
 set "status=%errorlevel%"
 if not "%status%"=="0" goto leave
 if /i not "%~1"=="test" goto leave

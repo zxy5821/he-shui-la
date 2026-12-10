@@ -30,6 +30,7 @@ int wmain() {
     assert(roundTrip.rules[1].count == 2 && roundTrip.rules[1].times[0] == 605 && roundTrip.rules[1].times[1] == 930);
     assert(roundTrip.x == -2810 && roundTrip.y == 208 && roundTrip.paused && roundTrip.skin == 2);
     assert(!wcscmp(roundTrip.cloudFile, p.cloudFile));
+    assert(roundTrip.configVersion == 2 && roundTrip.bubbleEffect == 0 && roundTrip.animationMs == 800);
     p.seconds = 29;
     assert(SavePreferences(p) && OpenPreferences(roundTrip) && roundTrip.seconds == 29);
 
@@ -44,7 +45,7 @@ int wmain() {
     assert(!StartupEnabled() && InitializeStartup(p) && StartupEnabled());
     wchar_t actual[FileNameChars+16], expected[FileNameChars+16], exe[FileNameChars];
     DWORD bytes = sizeof(actual);
-    assert(RegGetValueW(sandbox, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"喝口水", RRF_RT_REG_SZ, nullptr, actual, &bytes) == ERROR_SUCCESS);
+    assert(RegGetValueW(sandbox, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run", L"喝水啦", RRF_RT_REG_SZ, nullptr, actual, &bytes) == ERROR_SUCCESS);
     assert(GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe)));
     StringCchPrintfW(expected, ARRAYSIZE(expected), L"\"%s\" --login", exe);
     assert(!wcscmp(actual, expected));

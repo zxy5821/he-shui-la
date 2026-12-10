@@ -12,6 +12,9 @@ struct Preferences {
     int size = 1;
     int seconds = 12;
     Tone tone = Tone::Droplet;
+    int bubbleEffect = 0;
+    int animationMs = 800;
+    int configVersion = 2;
     bool startupInitialized = false;
     bool paused = false;
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT;

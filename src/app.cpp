@@ -14,10 +14,10 @@
 namespace {
 constexpr wchar_t PetClass[] = L"YiKouShui.SipPet";
 constexpr wchar_t CloudClass[] = L"YiKouShui.SipCloud";
-constexpr wchar_t AppName[] = L"喝口水";
+constexpr wchar_t AppName[] = L"喝水啦";
 enum : UINT { TrayMessage = WM_APP+1, RefreshLayout };
 enum : UINT { CmdNow = 4001, CmdPause, CmdSettings, CmdExit };
-enum : UINT_PTR { DueTimer = 1, HideTimer };
+enum : UINT_PTR { DueTimer = 1, HideTimer, AnimationTimer };
 
 struct Layout {
     SIZE pet, cloud;
@@ -27,11 +27,16 @@ struct Layout {
 Preferences prefs;
 Layout layout{};
 HWND pet, cloud, previewTarget;
+HBITMAP cloudBitmap;
+POINT cloudPosition;
+SIZE cloudSize;
 UINT taskbarCreated;
 bool trayAdded, sessionRegistered, locked, suspended, dragging, dragged, menuOpen;
 POINT grabOffset;
 time_t due;
 ULONGLONG hideAt;
+ULONGLONG animationStart;
+bool animating;
 
 RECT WorkArea(HMONITOR monitor) {
     MONITORINFO info{sizeof(info)};
@@ -82,11 +87,15 @@ bool RefreshArtwork() {
     int id = ID_PET_OTTER + 2*prefs.skin;
     HBITMAP a = Artwork(prefs.petFile, id, shape.pet);
     HBITMAP b = Artwork(prefs.cloudFile, id+1, shape.cloud);
-    bool ok = a && b && PaintSticker(pet, a, p, shape.pet) && PaintSticker(cloud, b, cloudPoint, shape.cloud);
+    if (cloudBitmap) DeleteObject(cloudBitmap);
+    cloudBitmap = b;
+    bool ok = a && cloudBitmap && PaintSticker(pet, a, p, shape.pet) &&
+              PaintSticker(cloud, cloudBitmap, cloudPoint, shape.cloud);
     if (a) DeleteObject(a);
-    if (b) DeleteObject(b);
     if (ok) {
         layout = shape;
+        cloudPosition = cloudPoint;
+        cloudSize = shape.cloud;
         prefs.x = p.x;
         prefs.y = p.y;
     }
@@ -99,7 +108,9 @@ bool RefreshArtwork() {
 void Dismiss() {
     StopTone();
     hideAt = 0;
+    animating = false;
     KillTimer(pet, HideTimer);
+    KillTimer(pet, AnimationTimer);
     if (cloud) ShowWindow(cloud, SW_HIDE);
     if (previewTarget) {
         HWND previous = previewTarget;
@@ -111,6 +122,9 @@ void Dismiss() {
 void ShowReminder(UINT seconds, Tone tone, HWND preview = nullptr) {
     if (locked || suspended || !cloud || seconds < 1 || seconds > 300) return;
     Dismiss();
+    if (!cloudBitmap) return;
+    BYTE startOpacity = prefs.bubbleEffect == 3 ? 255 : 0;
+    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, startOpacity);
     if (preview) {
         previewTarget = preview;
         SendMessageW(preview, PreviewVisible, TRUE, 0);
@@ -118,7 +132,34 @@ void ShowReminder(UINT seconds, Tone tone, HWND preview = nullptr) {
                 SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW)) return;
     hideAt = GetTickCount64() + seconds*1000ULL;
     if (!SetTimer(pet, HideTimer, seconds*1000, nullptr)) { Dismiss(); return; }
+    if (prefs.bubbleEffect != 3) {
+        animationStart = GetTickCount64();
+        animating = true;
+        SetTimer(pet, AnimationTimer, 33, nullptr);
+    }
     StartTone(tone);
+}
+
+void RepaintReminder(ULONGLONG now) {
+    if (!animating || !cloudBitmap) return;
+    ULONGLONG elapsed = now - animationStart;
+    int fade = max(200, prefs.animationMs);
+    double progress = min(1.0, double(elapsed) / fade);
+    int alpha = (int)(255.0 * progress * progress * (3.0 - 2.0 * progress));
+    if (progress >= 1.0) {
+        if (prefs.bubbleEffect == 2) {
+            alpha = 255;
+            animating = false;
+            KillTimer(pet, AnimationTimer);
+        } else {
+            int period = prefs.bubbleEffect == 1 ? 1050 : 1450;
+            int phase = (int)((elapsed - fade) % period);
+            int depth = prefs.bubbleEffect == 1 ? 88 : 30;
+            int triangle = abs(phase * 2 - period);
+            alpha = 255 - depth * triangle / period;
+        }
+    }
+    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, (BYTE)alpha);
 }
 
 void StatusText(wchar_t* text, size_t length) {
@@ -136,7 +177,7 @@ void Tray(bool add) {
     data.uFlags = NIF_TIP | NIF_SHOWTIP;
     wchar_t status[64];
     StatusText(status, ARRAYSIZE(status));
-    StringCchPrintfW(data.szTip, ARRAYSIZE(data.szTip), L"喝口水\n%s", status);
+    StringCchPrintfW(data.szTip, ARRAYSIZE(data.szTip), L"喝水啦\n%s", status);
     if (add) {
         data.uFlags |= NIF_MESSAGE | NIF_ICON;
         data.uCallbackMessage = TrayMessage;
@@ -281,7 +322,9 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
-        if (wp == HideTimer) {
+        if (wp == AnimationTimer) {
+            RepaintReminder(GetTickCount64());
+        } else if (wp == HideTimer) {
             ULONGLONG now = GetTickCount64();
             if (!hideAt || now >= hideAt) Dismiss();
             else SetTimer(pet, HideTimer, (UINT)(hideAt-now), nullptr);
@@ -333,8 +376,13 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY: {
         StopTone();
+        if (cloudBitmap) {
+            DeleteObject(cloudBitmap);
+            cloudBitmap = nullptr;
+        }
         KillTimer(h, DueTimer);
         KillTimer(h, HideTimer);
+        KillTimer(h, AnimationTimer);
         if (sessionRegistered) WTSUnRegisterSessionNotification(h);
         if (trayAdded) {
             NOTIFYICONDATAW data{sizeof(data)};
@@ -399,6 +447,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         ShowWindow(pet, SW_SHOWNOACTIVATE);
         if (!InitializeStartup(prefs))
             MessageBoxW(pet, L"未能保存登录启动设置。可以在「声音与启动」中重新设置。", AppName, MB_ICONWARNING);
+        if (prefs.configVersion < 2) {
+            SavePreferences(prefs);
+            prefs.configVersion = 2;
+        }
         if (!known) {
             if (wcscmp(commandLine, L"--login")) ShowReminder(prefs.seconds, prefs.tone);
         }

@@ -4,6 +4,8 @@
 #include "sticker.h"
 #include "reminder_messages.h"
 #include <commdlg.h>
+#include <commctrl.h>
+#include <uxtheme.h>
 #include <strsafe.h>
 #include <cwchar>
 
@@ -13,15 +15,19 @@ HWND SettingsWindow() { return dialog; }
 struct Editor {
     Preferences draft;
     int tab = 0;
+    int dpi = 96;
     bool playing = false;
     HFONT titleFont{}, authorFont{};
     int activeRule = 0;
     HBITMAP pictures[2]{};
     SIZE boxes[2]{};
+    HBRUSH fieldBrush{}, paperBrush{}, lagoonBrush{}, mintBrush{}, quietBrush{};
+    int px(int dip) const { return MulDiv(dip, dpi, 96); }
 };
 
 constexpr COLORREF Lagoon = RGB(21,79,81), Paper = RGB(251,252,249), Ink = RGB(26,59,59);
 constexpr COLORREF Mint = RGB(210,241,222);
+constexpr COLORREF Field = RGB(235,247,240), Quiet = RGB(242,247,243);
 
 static HBRUSH Brush(HDC dc, COLORREF color) {
     SetDCBrushColor(dc, color);
@@ -33,12 +39,175 @@ static void SelectPage(HWND h, Editor& e, int tab) {
         IDC_INTERVAL,IDC_TIMES,IDC_START,IDC_END,1100,1101,1102,1103,1020,1021,1022,1023,1024,1025,1026};
     const int skins[] = {IDC_SKIN,IDC_PET_NAME,IDC_CLOUD_NAME,IDC_PET_PICK,IDC_CLOUD_PICK,IDC_PET_RESET,
         IDC_CLOUD_RESET,IDC_PET_SCALE,1110,1111,1112,1113};
-    const int sound[] = {IDC_TONE_FIRST,IDC_SECONDS,IDC_STARTUP,1120,1121,1122};
+    const int sound[] = {IDC_TONE_FIRST,IDC_SECONDS,IDC_STARTUP,IDC_ANIMATION,IDC_ANIMATION_SPEED,1120,1121,1122,1123,1124};
     e.tab = tab;
     for (int id : rules) ShowWindow(GetDlgItem(h,id), tab==0 ? SW_SHOW : SW_HIDE);
     for (int id : skins) ShowWindow(GetDlgItem(h,id), tab==1 ? SW_SHOW : SW_HIDE);
     for (int id : sound) ShowWindow(GetDlgItem(h,id), tab==2 ? SW_SHOW : SW_HIDE);
     RedrawWindow(h,nullptr,nullptr,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+}
+
+static Editor* EditorOf(HWND control) {
+    return reinterpret_cast<Editor*>(GetWindowLongPtrW(GetParent(control), DWLP_USER));
+}
+
+static void RoundControl(HWND h) {
+    RECT rc{};
+    GetClientRect(h, &rc);
+    Editor* e = EditorOf(h);
+    int radius = e ? e->px(11) : 11;
+    HRGN region = CreateRoundRectRgn(0, 0, rc.right+1, rc.bottom+1, radius, radius);
+    if (!region) return;
+    if (!SetWindowRgn(h, region, TRUE)) DeleteObject(region);
+}
+
+static void DrawChevron(HDC dc, RECT box, const Editor* e, COLORREF color) {
+    int right = box.right - (e ? e->px(11) : 11);
+    int middle = box.top + (box.bottom-box.top)/2;
+    HPEN pen = CreatePen(PS_SOLID, max(1, e ? e->px(1) : 1), color);
+    HGDIOBJ old = SelectObject(dc, pen);
+    MoveToEx(dc, right-7, middle-2, nullptr);
+    LineTo(dc, right-3, middle+2);
+    LineTo(dc, right+1, middle-2);
+    SelectObject(dc, old);
+    DeleteObject(pen);
+}
+
+static void PaintCombo(HWND h, HDC dc, Editor* e) {
+    RECT box{};
+    GetClientRect(h, &box);
+    bool enabled = IsWindowEnabled(h) != FALSE;
+    HBRUSH fill = enabled ? e->fieldBrush : e->quietBrush;
+    FillRect(dc, &box, fill);
+    wchar_t text[256]{};
+    GetWindowTextW(h, text, ARRAYSIZE(text));
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, enabled ? Ink : RGB(135,151,143));
+    RECT textBox = box;
+    textBox.left += e->px(11);
+    textBox.right -= e->px(25);
+    DrawTextW(dc, text, -1, &textBox, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    DrawChevron(dc, box, e, enabled ? RGB(83,119,106) : RGB(160,174,166));
+}
+
+static LRESULT CALLBACK EditProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                 UINT_PTR, DWORD_PTR) {
+    if (msg == WM_SIZE) {
+        RoundControl(h);
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        InvalidateRect(h, nullptr, FALSE);
+    } else if (msg == WM_SETCURSOR) {
+        SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+        return TRUE;
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK ComboProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                  UINT_PTR, DWORD_PTR) {
+    Editor* e = EditorOf(h);
+    if (msg == WM_SIZE) {
+        RoundControl(h);
+    } else if (msg == WM_ERASEBKGND) {
+        return 1;
+    } else if (msg == WM_PAINT) {
+        PAINTSTRUCT paint{};
+        HDC dc = BeginPaint(h, &paint);
+        if (e) PaintCombo(h, dc, e);
+        EndPaint(h, &paint);
+        return 0;
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS || msg == WM_ENABLE) {
+        InvalidateRect(h, nullptr, TRUE);
+    }
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static LRESULT CALLBACK ComboListProc(HWND h, UINT msg, WPARAM wp, LPARAM lp,
+                                      UINT_PTR, DWORD_PTR) {
+    Editor* e = EditorOf(GetParent(h));
+    if (msg == WM_NCCALCSIZE && wp) return 0;
+    if (msg == WM_ERASEBKGND) {
+        RECT rc{};
+        GetClientRect(h, &rc);
+        FillRect((HDC)wp, &rc, e ? e->paperBrush : (HBRUSH)GetStockObject(WHITE_BRUSH));
+        return 1;
+    }
+    if (msg == WM_NCPAINT) return 0;
+    if (msg == WM_NCDESTROY)
+        RemoveWindowSubclass(h, ComboListProc, 3);
+    return DefSubclassProc(h, msg, wp, lp);
+}
+
+static void StyleComboList(HWND combo, Editor& e) {
+    COMBOBOXINFO info{sizeof(info)};
+    if (!GetComboBoxInfo(combo, &info) || !info.hwndList) return;
+    HWND list = info.hwndList;
+    LONG style = GetWindowLongW(list, GWL_STYLE);
+    LONG exStyle = GetWindowLongW(list, GWL_EXSTYLE);
+    SetWindowLongW(list, GWL_STYLE, style & ~WS_BORDER);
+    SetWindowLongW(list, GWL_EXSTYLE, exStyle & ~WS_EX_CLIENTEDGE);
+    SetWindowTheme(list, L"", L"");
+    RECT rc{};
+    GetWindowRect(list, &rc);
+    int radius = e.px(12);
+    HRGN region = CreateRoundRectRgn(0, 0, rc.right-rc.left+1, rc.bottom-rc.top+1, radius, radius);
+    if (region && !SetWindowRgn(list, region, TRUE)) DeleteObject(region);
+    SetWindowSubclass(list, ComboListProc, 3, 0);
+    InvalidateRect(list, nullptr, TRUE);
+}
+
+static void StyleField(HWND h, HFONT font, Editor& e) {
+    LONG style = GetWindowLongW(h, GWL_STYLE);
+    LONG exStyle = GetWindowLongW(h, GWL_EXSTYLE);
+    SetWindowLongW(h, GWL_STYLE, style & ~WS_BORDER);
+    SetWindowLongW(h, GWL_EXSTYLE, exStyle & ~WS_EX_CLIENTEDGE);
+    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(h, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                 MAKELPARAM(e.px(9), e.px(9)));
+    SetWindowSubclass(h, EditProc, 1, 0);
+    RoundControl(h);
+}
+
+static void StyleCombo(HWND h, HFONT font, Editor& e) {
+    LONG style = GetWindowLongW(h, GWL_STYLE);
+    LONG exStyle = GetWindowLongW(h, GWL_EXSTYLE);
+    SetWindowLongW(h, GWL_STYLE, style & ~WS_BORDER);
+    SetWindowLongW(h, GWL_EXSTYLE, exStyle & ~WS_EX_CLIENTEDGE);
+    SetWindowTheme(h, L"", L"");
+    SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+    SendMessageW(h, CB_SETITEMHEIGHT, (WPARAM)-1, e.px(24));
+    SendMessageW(h, CB_SETITEMHEIGHT, 0, e.px(29));
+    SetWindowSubclass(h, ComboProc, 2, 0);
+    RoundControl(h);
+}
+
+static void DrawComboItem(const DRAWITEMSTRUCT& item, const Editor& e) {
+    HDC dc = item.hDC;
+    RECT box = item.rcItem;
+    bool selected = (item.itemState & ODS_SELECTED) != 0;
+    bool disabled = (item.itemState & ODS_DISABLED) != 0;
+    if (item.itemID == (UINT)-1) {
+        FillRect(dc, &box, disabled ? e.quietBrush : e.fieldBrush);
+        DrawChevron(dc, box, &e, disabled ? RGB(160,174,166) : RGB(83,119,106));
+    } else {
+        FillRect(dc, &box, selected ? e.mintBrush : e.paperBrush);
+        if (selected) {
+            HPEN pen = CreatePen(PS_SOLID, max(1,e.px(2)), Lagoon);
+            HGDIOBJ old = SelectObject(dc, pen);
+            int x = box.right-e.px(17), y = box.top+(box.bottom-box.top)/2;
+            MoveToEx(dc,x-4,y,nullptr);LineTo(dc,x-1,y+3);LineTo(dc,x+5,y-4);
+            SelectObject(dc,old);DeleteObject(pen);
+        }
+    }
+    wchar_t text[256]{};
+    if (item.itemID == (UINT)-1) GetWindowTextW(item.hwndItem,text,ARRAYSIZE(text));
+    else SendMessageW(item.hwndItem, CB_GETLBTEXT, item.itemID, (LPARAM)text);
+    SetBkMode(dc,TRANSPARENT);
+    SetTextColor(dc,disabled ? RGB(135,151,143) : Ink);
+    RECT target=box;
+    target.left += e.px(11);
+    target.right -= e.px(item.itemID==(UINT)-1 ? 27 : 26);
+    DrawTextW(dc,text,-1,&target,DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
 }
 
 static void DrawButton(const DRAWITEMSTRUCT& item, const Editor& e) {
@@ -49,7 +218,7 @@ static void DrawButton(const DRAWITEMSTRUCT& item, const Editor& e) {
     bool disabled = (item.itemState & ODS_DISABLED) != 0;
     RECT box = item.rcItem;
     FillRect(dc,&box,Brush(dc,rail ? Lagoon : Paper));
-    COLORREF fill = primary ? Lagoon : (rail || active) ? Mint : RGB(236,241,237);
+    COLORREF fill = primary ? Lagoon : (rail || active) ? Mint : RGB(237,246,240);
     if (item.itemState & ODS_SELECTED) fill = primary ? Ink : RGB(176,211,195);
     HGDIOBJ oldBrush = SelectObject(dc,Brush(dc,fill));
     HGDIOBJ oldPen = SelectObject(dc,GetStockObject(NULL_PEN));
@@ -146,7 +315,7 @@ static void LoadRule(HWND h, const Editor& e) {
         wchar_t name[96], mode[40];
         if (rule.fixed) StringCchPrintfW(mode, ARRAYSIZE(mode), L"%d 个固定时刻", rule.count);
         else StringCchPrintfW(mode, ARRAYSIZE(mode), L"每 %d 分钟", rule.interval);
-        StringCchPrintfW(name, ARRAYSIZE(name), L"规则 %d  ·  %02d:%02d–%02d:%02d  ·  %s", i+1,
+        StringCchPrintfW(name, ARRAYSIZE(name), L"规则 %d · %02d:%02d–%02d:%02d · %s", i+1,
             rule.start/60, rule.start%60, rule.end/60, rule.end%60, mode);
         SendDlgItemMessageW(h, IDC_RULE, CB_ADDSTRING, 0, (LPARAM)name);
     }
@@ -169,6 +338,12 @@ static void LoadRule(HWND h, const Editor& e) {
 }
 
 static void Initialize(HWND h, Editor& e) {
+    e.dpi = GetDpiForWindow(h);
+    e.fieldBrush=CreateSolidBrush(Field);
+    e.paperBrush=CreateSolidBrush(Paper);
+    e.lagoonBrush=CreateSolidBrush(Lagoon);
+    e.mintBrush=CreateSolidBrush(Mint);
+    e.quietBrush=CreateSolidBrush(Quiet);
     LOGFONTW font{};
     GetObjectW((HFONT)SendMessageW(h,WM_GETFONT,0,0),sizeof(font),&font);
     font.lfHeight = -MulDiv(25,GetDpiForWindow(h),72);
@@ -182,6 +357,13 @@ static void Initialize(HWND h, Editor& e) {
     const wchar_t* tones[] = {L"静音",L"水滴",L"清铃",L"木琴"};
     for (auto tone : tones) SendDlgItemMessageW(h,IDC_TONE_FIRST,CB_ADDSTRING,0,(LPARAM)tone);
     SendDlgItemMessageW(h,IDC_TONE_FIRST,CB_SETCURSEL,(int)e.draft.tone,0);
+    const wchar_t* effects[] = {L"渐显 + 轻闪",L"渐显 + 强闪",L"仅渐显",L"关闭动效"};
+    for (auto effect : effects) SendDlgItemMessageW(h,IDC_ANIMATION,CB_ADDSTRING,0,(LPARAM)effect);
+    SendDlgItemMessageW(h,IDC_ANIMATION,CB_SETCURSEL,e.draft.bubbleEffect,0);
+    const wchar_t* speeds[] = {L"快速 · 0.35 秒",L"柔和 · 0.8 秒",L"缓慢 · 1.4 秒"};
+    for (auto speed : speeds) SendDlgItemMessageW(h,IDC_ANIMATION_SPEED,CB_ADDSTRING,0,(LPARAM)speed);
+    int speed = e.draft.animationMs <= 500 ? 0 : e.draft.animationMs <= 1100 ? 1 : 2;
+    SendDlgItemMessageW(h,IDC_ANIMATION_SPEED,CB_SETCURSEL,speed,0);
     const auto& p = e.draft;
     const wchar_t* sizes[] = {L"小巧", L"标准", L"醒目"};
     for (auto s : SkinNames) SendDlgItemMessageW(h, IDC_SKIN, CB_ADDSTRING, 0, (LPARAM)s);
@@ -193,6 +375,11 @@ static void Initialize(HWND h, Editor& e) {
     SendDlgItemMessageW(h, IDC_TIMES, EM_SETLIMITTEXT, 480, 0);
     SendDlgItemMessageW(h, IDC_START, EM_SETLIMITTEXT, 5, 0);
     SendDlgItemMessageW(h, IDC_END, EM_SETLIMITTEXT, 5, 0);
+    HFONT controlFont=(HFONT)SendMessageW(h,WM_GETFONT,0,0);
+    const int edits[]={IDC_INTERVAL,IDC_TIMES,IDC_START,IDC_END,IDC_SECONDS};
+    for(int id:edits) StyleField(GetDlgItem(h,id),controlFont,e);
+    const int combos[]={IDC_RULE,IDC_SKIN,IDC_PET_SCALE,IDC_TONE_FIRST,IDC_ANIMATION,IDC_ANIMATION_SPEED};
+    for(int id:combos) StyleCombo(GetDlgItem(h,id),controlFont,e);
     SetDlgItemInt(h, IDC_SECONDS, p.seconds, FALSE);
     CheckDlgButton(h, IDC_STARTUP, StartupEnabled() ? BST_CHECKED : BST_UNCHECKED);
     LoadRule(h, e);
@@ -268,6 +455,9 @@ static bool SaveEditor(HWND h, Editor& e) {
         return Invalid(h, IDC_SECONDS, L"提醒时长可设为 1 至 300 秒。");
     }
     p.tone = (Tone)SendDlgItemMessageW(h,IDC_TONE_FIRST,CB_GETCURSEL,0,0);
+    p.bubbleEffect = (int)SendDlgItemMessageW(h,IDC_ANIMATION,CB_GETCURSEL,0,0);
+    constexpr int speeds[]={350,800,1400};
+    p.animationMs = speeds[SendDlgItemMessageW(h,IDC_ANIMATION_SPEED,CB_GETCURSEL,0,0)];
     p.startupInitialized = true;
     p.seconds = seconds;
     p.size = (int)SendDlgItemMessageW(h, IDC_PET_SCALE, CB_GETCURSEL, 0, 0);
@@ -308,6 +498,18 @@ static INT_PTR CALLBACK DialogProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetWindowLongPtrW(h,DWLP_MSGRESULT,1);
         return TRUE;
     }
+    case WM_CTLCOLOREDIT: {
+        HDC dc=(HDC)wp;
+        SetBkColor(dc,Field);
+        SetTextColor(dc,Ink);
+        return (INT_PTR)e->fieldBrush;
+    }
+    case WM_CTLCOLORLISTBOX: {
+        HDC dc=(HDC)wp;
+        SetBkColor(dc,Paper);
+        SetTextColor(dc,Ink);
+        return (INT_PTR)e->paperBrush;
+    }
     case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: {
         int id = GetDlgCtrlID((HWND)lp);
         bool rail = id == IDC_AUTHOR || id == IDC_BRAND || id == IDC_SKIN_TITLE;
@@ -318,18 +520,42 @@ static INT_PTR CALLBACK DialogProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return (INT_PTR)Brush(dc,bg);
     }
     case WM_DRAWITEM:
-        if (wp == IDC_PREVIEW) DrawPreview(*reinterpret_cast<DRAWITEMSTRUCT*>(lp), *e);
-        else DrawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp),*e);
+        {
+            auto& item=*reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+            if (wp == IDC_PREVIEW) DrawPreview(item, *e);
+            else if (item.CtlType == ODT_COMBOBOX) DrawComboItem(item,*e);
+            else DrawButton(item,*e);
+        }
         return TRUE;
+    case WM_MEASUREITEM:
+        if (((MEASUREITEMSTRUCT*)lp)->CtlType == ODT_COMBOBOX) {
+            ((MEASUREITEMSTRUCT*)lp)->itemHeight=e->px(29);
+            return TRUE;
+        }
+        break;
     case WM_CLOSE: EndDialog(h, IDCANCEL); return TRUE;
-    case WM_DESTROY:
+    case WM_DESTROY: {
         SendMessageW(GetWindow(h,GW_OWNER),EndPreview,0,0);
         ClearPreview(*e);
+        const int edits[]={IDC_INTERVAL,IDC_TIMES,IDC_START,IDC_END,IDC_SECONDS};
+        for (int id : edits)
+            RemoveWindowSubclass(GetDlgItem(h,id),EditProc,1);
+        const int combos[]={IDC_RULE,IDC_SKIN,IDC_PET_SCALE,IDC_TONE_FIRST,IDC_ANIMATION,IDC_ANIMATION_SPEED};
+        for (int id : combos)
+            RemoveWindowSubclass(GetDlgItem(h,id),ComboProc,2);
+        HBRUSH brushes[]={e->fieldBrush,e->paperBrush,e->lagoonBrush,e->mintBrush,e->quietBrush};
+        for (HBRUSH brush : brushes)
+            if(brush) DeleteObject(brush);
         DeleteObject(e->authorFont);
         DeleteObject(e->titleFont);
         dialog = nullptr;
         return TRUE;
+    }
     case WM_COMMAND:
+        if (HIWORD(wp) == CBN_DROPDOWN) {
+            StyleComboList((HWND)lp, *e);
+            return TRUE;
+        }
         switch (LOWORD(wp)) {
         case IDC_TAB_RULE: case IDC_TAB_SKIN: case IDC_TAB_SOUND:
             SelectPage(h,*e,LOWORD(wp)-IDC_TAB_RULE);

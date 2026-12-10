@@ -59,11 +59,11 @@ HBITMAP LoadSticker(const wchar_t* path, int resource, SIZE box) {
     return nullptr;
 }
 
-bool PaintSticker(HWND window, HBITMAP bitmap, POINT position, SIZE box) {
+bool PaintSticker(HWND window, HBITMAP bitmap, POINT position, SIZE box, BYTE opacity) {
     HDC dc = CreateCompatibleDC(nullptr);
     if (!dc) return false;
     HGDIOBJ old = SelectObject(dc, bitmap);
-    BLENDFUNCTION alpha{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    BLENDFUNCTION alpha{AC_SRC_OVER, 0, opacity, AC_SRC_ALPHA};
     POINT source{};
     bool ok = UpdateLayeredWindow(window, nullptr, &position, &box, dc, &source, 0, &alpha, ULW_ALPHA) != FALSE;
     SelectObject(dc, old);
