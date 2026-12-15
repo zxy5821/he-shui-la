@@ -3,6 +3,7 @@
 #include "resource.h"
 #include "settings.h"
 #include "sticker.h"
+#include "skins.h"
 #include "reminder_messages.h"
 #include <commctrl.h>
 #include <objbase.h>
@@ -11,6 +12,7 @@
 #include <windowsx.h>
 #include <wtsapi32.h>
 #include <cwchar>
+#include <utility>
 
 namespace {
 constexpr wchar_t PetClass[] = L"YiKouShui.SipPet";
@@ -18,7 +20,7 @@ constexpr wchar_t CloudClass[] = L"YiKouShui.SipCloud";
 constexpr wchar_t AppName[] = L"喝水啦";
 enum : UINT { TrayMessage = WM_APP+1, RefreshLayout };
 enum : UINT { CmdNow = 4001, CmdPause, CmdClickThrough, CmdSettings, CmdExit };
-enum : UINT_PTR { DueTimer = 1, HideTimer, AnimationTimer };
+enum : UINT_PTR { DueTimer = 1, HideTimer, AnimationTimer, PetTimer };
 
 struct Layout {
     SIZE pet, cloud;
@@ -28,7 +30,7 @@ struct Layout {
 Preferences prefs;
 Layout layout{};
 HWND pet, cloud, previewTarget;
-HBITMAP cloudBitmap;
+StickerAnimation petSticker, cloudSticker;
 POINT cloudPosition;
 SIZE cloudSize;
 UINT taskbarCreated;
@@ -38,6 +40,7 @@ POINT grabOffset;
 time_t due;
 ULONGLONG hideAt;
 ULONGLONG animationStart;
+ULONGLONG petAnimationStart;
 bool animating;
 
 RECT WorkArea(HMONITOR monitor) {
@@ -78,15 +81,14 @@ void MovePet(POINT target, HMONITOR monitor) {
     SetWindowPos(cloud, nullptr, cloudPoint.x, cloudPoint.y, 0, 0, flags);
 }
 
-HBITMAP Artwork(const wchar_t* path, int id, SIZE box) {
-    HBITMAP result = *path ? LoadSticker(path, id, box) : nullptr;
-    return result ? result : LoadSticker(nullptr, id, box);
+bool Artwork(const wchar_t* path, int id, SIZE box, StickerAnimation& out) {
+    if (*path && LoadStickerAnimation(path, 0, box, out)) return true;
+    return LoadStickerAnimation(nullptr, id, box, out);
 }
 
 bool RefreshArtwork() {
     UINT dpi = GetDpiForWindow(pet);
-    constexpr int sizes[] = {110, 146, 186};
-    int side = MulDiv(sizes[prefs.size], dpi ? dpi : 96, 96);
+    int side = MulDiv(MulDiv(146, prefs.petSize, 100), dpi ? dpi : 96, 96);
     Layout shape{{side, side}, {MulDiv(side, 120, 100), MulDiv(side, 59, 100)},
                  {MulDiv(side, 58, 100), -MulDiv(side, 39, 100)}};
     bool firstPosition = prefs.x == CW_USEDEFAULT || prefs.y == CW_USEDEFAULT;
@@ -96,27 +98,29 @@ bool RefreshArtwork() {
                             work.bottom - side - side/8};
     p = KeepOnScreen(p, shape, work);
     POINT cloudPoint = CloudSpot(p, shape, work);
-    int petId = ID_PET_OTTER + 2*prefs.petSkin;
-    int cloudId = ID_PET_OTTER + 2*prefs.cloudSkin + 1;
-    HBITMAP a = Artwork(prefs.petFile, petId, shape.pet);
-    HBITMAP b = Artwork(prefs.cloudFile, cloudId, shape.cloud);
-    if (cloudBitmap) DeleteObject(cloudBitmap);
-    cloudBitmap = b;
+    int petId = SkinPetIds[prefs.petSkin];
+    int cloudId = SkinCloudIds[prefs.cloudSkin];
+    StickerAnimation newPet, newCloud;
+    if (!Artwork(prefs.petFile, petId, shape.pet, newPet) ||
+        !Artwork(prefs.cloudFile, cloudId, shape.cloud, newCloud)) return false;
     BYTE petAlpha = (BYTE)(255 * max(20, min(100, prefs.petOpacity)) / 100);
-    bool ok = a && cloudBitmap && PaintSticker(pet, a, p, shape.pet, petAlpha) &&
-              PaintSticker(cloud, cloudBitmap, cloudPoint, shape.cloud);
-    if (a) DeleteObject(a);
-    if (ok) {
-        layout = shape;
-        cloudPosition = cloudPoint;
-        cloudSize = shape.cloud;
-        prefs.x = p.x;
-        prefs.y = p.y;
-    }
+    bool ok = PaintSticker(pet, newPet.frames[0], p, shape.pet, petAlpha) &&
+              PaintSticker(cloud, newCloud.frames[0], cloudPoint, shape.cloud);
+    if (!ok) return false;
+    petSticker = std::move(newPet);
+    cloudSticker = std::move(newCloud);
+    layout = shape;
+    cloudPosition = cloudPoint;
+    cloudSize = shape.cloud;
+    prefs.x = p.x;
+    prefs.y = p.y;
+    petAnimationStart = GetTickCount64();
+    KillTimer(pet, PetTimer);
+    if (petSticker.Animated() && !prefs.gifStatic) SetTimer(pet, PetTimer, 33, nullptr);
     // Layered windows retain their small surfaces. No decoder or source image
     // is needed again until a skin, desktop scale or custom file changes.
     CoFreeUnusedLibrariesEx(0, 0);
-    return ok;
+    return true;
 }
 
 void SetCloudShown(bool show) {
@@ -142,27 +146,24 @@ void Dismiss() {
 void ShowReminder(UINT seconds, Tone tone, HWND preview = nullptr) {
     if (locked || suspended || !cloud || seconds < 1 || seconds > 300) return;
     Dismiss();
-    if (!cloudBitmap) return;
+    if (cloudSticker.Empty()) return;
     BYTE startOpacity = prefs.bubbleEffect == 3 ? 255 : 0;
-    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, startOpacity);
+    PaintSticker(cloud, cloudSticker.frames[0], cloudPosition, cloudSize, startOpacity);
+    bool gif = cloudSticker.Animated() && !prefs.gifStatic;
     if (preview) {
         previewTarget = preview;
         SendMessageW(preview, PreviewVisible, TRUE, 0);
         SendMessageW(preview, PreviewFrame, startOpacity, prefs.bubbleEffect == 3);
         animating = prefs.bubbleEffect != 3;
-        if (animating) {
-            animationStart = GetTickCount64();
-            SetTimer(pet, AnimationTimer, 33, nullptr);
-        }
+        animationStart = GetTickCount64();
+        if (animating || gif) SetTimer(pet, AnimationTimer, 33, nullptr);
     } else {
         SetWindowPos(cloud, HWND_TOPMOST, cloudPosition.x, cloudPosition.y,
                      cloudSize.cx, cloudSize.cy, SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         SetCloudShown(prefs.bubbleEffect == 3);
-        if (prefs.bubbleEffect != 3) {
-            animationStart = GetTickCount64();
-            animating = true;
-            SetTimer(pet, AnimationTimer, 33, nullptr);
-        }
+        animationStart = GetTickCount64();
+        animating = prefs.bubbleEffect != 3;
+        if (animating || gif) SetTimer(pet, AnimationTimer, 33, nullptr);
     }
     hideAt = GetTickCount64() + seconds*1000ULL;
     if (!SetTimer(pet, HideTimer, seconds*1000, nullptr)) { Dismiss(); return; }
@@ -170,18 +171,26 @@ void ShowReminder(UINT seconds, Tone tone, HWND preview = nullptr) {
 }
 
 void RepaintReminder(ULONGLONG now) {
-    if (!animating || !cloudBitmap) return;
-    ULONGLONG elapsed = now - animationStart;
-    auto frame = bubble_animation::At(elapsed, prefs.bubbleEffect, prefs.animationMs);
+    if (cloudSticker.Empty()) return;
+    bool gif = cloudSticker.Animated() && !prefs.gifStatic;
+    if (!animating && !gif) return;
+    BYTE alpha = 255;
+    bool visible = true;
+    if (animating) {
+        auto frame = bubble_animation::At(now - animationStart, prefs.bubbleEffect, prefs.animationMs);
+        alpha = frame.alpha;
+        visible = frame.visible;
+    }
     if (previewTarget) {
-        SendMessageW(previewTarget, PreviewFrame, frame.alpha, frame.visible);
+        SendMessageW(previewTarget, PreviewFrame, alpha, visible);
         return;
     }
-    if (!frame.visible || frame.alpha == 0) {
+    if (!visible || alpha == 0) {
         SetCloudShown(false);
         return;
     }
-    PaintSticker(cloud, cloudBitmap, cloudPosition, cloudSize, frame.alpha);
+    size_t frame = cloudSticker.FrameAt(now - animationStart);
+    PaintSticker(cloud, cloudSticker.frames[frame], cloudPosition, cloudSize, alpha);
     SetCloudShown(true);
 }
 
@@ -371,7 +380,13 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
     case WM_TIMER:
-        if (wp == AnimationTimer) {
+        if (wp == PetTimer) {
+            if (petSticker.Animated() && !prefs.gifStatic) {
+                size_t frame = petSticker.FrameAt(GetTickCount64() - petAnimationStart);
+                BYTE alpha = (BYTE)(255 * max(20, min(100, prefs.petOpacity)) / 100);
+                PaintSticker(pet, petSticker.frames[frame], {prefs.x, prefs.y}, layout.pet, alpha);
+            }
+        } else if (wp == AnimationTimer) {
             RepaintReminder(GetTickCount64());
         } else if (wp == HideTimer) {
             ULONGLONG now = GetTickCount64();
@@ -411,6 +426,7 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_SETTINGCHANGE:
         if (wp == SPI_SETWORKAREA && pet && cloud) PostMessageW(h, RefreshLayout, 0, 0);
         break;
+    case ApplySettings: PostMessageW(h, RefreshLayout, 0, 0); Schedule(); return 0;
     case RefreshLayout: RefreshArtwork(); return 0;
     case BeginPreview:
         if (HWND target = SettingsWindow()) ShowReminder((UINT)wp, (Tone)lp, target);
@@ -425,13 +441,12 @@ LRESULT CALLBACK PetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY: {
         StopTone();
-        if (cloudBitmap) {
-            DeleteObject(cloudBitmap);
-            cloudBitmap = nullptr;
-        }
+        petSticker.Clear();
+        cloudSticker.Clear();
         KillTimer(h, DueTimer);
         KillTimer(h, HideTimer);
         KillTimer(h, AnimationTimer);
+        KillTimer(h, PetTimer);
         if (sessionRegistered) WTSUnRegisterSessionNotification(h);
         if (trayAdded) {
             NOTIFYICONDATAW data{sizeof(data)};
@@ -499,9 +514,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR commandLine, int) {
         ShowWindow(pet, SW_SHOWNOACTIVATE);
         if (!InitializeStartup(prefs))
             MessageBoxW(pet, L"未能保存登录启动设置。可以在「提醒效果」中重新设置。", AppName, MB_ICONWARNING);
-        if (prefs.configVersion < 3) {
+        if (prefs.configVersion < 5) {
             SavePreferences(prefs);
-            prefs.configVersion = 3;
+            prefs.configVersion = 5;
         }
         if (!known) {
             if (wcscmp(commandLine, L"--login")) ShowReminder(prefs.seconds, prefs.tone);

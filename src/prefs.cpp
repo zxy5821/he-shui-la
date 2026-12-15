@@ -33,7 +33,7 @@ bool OpenPreferences(Preferences& p) {
     if (!CreateDirectoryW(directory, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
     if (FAILED(StringCchPrintfW(ini, ARRAYSIZE(ini), L"%s\\settings.ini", directory))) return false;
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) return false;
-    p.configVersion = Number(L"version", 1, 1, 3);
+    p.configVersion = Number(L"version", 1, 1, 5);
     p.ruleCount = Number(L"ruleCount", 1, 1, MaxRules);
     for (int i = 0; i < p.ruleCount; ++i) {
         auto& r = p.rules[i];
@@ -42,28 +42,58 @@ bool OpenPreferences(Preferences& p) {
         r.fixed = Number(L"fixed", 0, 0, 1, section) != 0;
         r.interval = Number(L"interval", r.interval, 1, 1440, section);
         r.weekdays = Number(L"weekdays", r.weekdays, 1, 127, section);
+        int start = 9 * 60, end = 18 * 60;
         GetPrivateProfileStringW(section, L"start", L"", text, ARRAYSIZE(text), ini);
-        ParseClock(text, r.start);
+        ParseClock(text, start);
         GetPrivateProfileStringW(section, L"end", L"", text, ARRAYSIZE(text), ini);
-        ParseClock(text, r.end);
+        ParseClock(text, end);
+        r.slots = MaskForRange(start, end);
+        if (p.configVersion >= 4) {
+            GetPrivateProfileStringW(section, L"slots", L"", text, ARRAYSIZE(text), ini);
+            wchar_t* tail = nullptr;
+            long long value = _wcstoi64(text, &tail, 16);
+            if (tail != text && !*tail && value >= 0) r.slots = (uint64_t)value;
+        }
         GetPrivateProfileStringW(section, L"times", L"", text, ARRAYSIZE(text), ini);
         ParseTimes(text, r);
     }
-    int legacySkin = Number(L"skin", p.petSkin, 0, SkinCount - 1);
+    int petSkin = 0, cloudSkin = 0;
     if (p.configVersion < 3) {
-        p.petSkin = legacySkin;
-        p.cloudSkin = legacySkin;
+        petSkin = cloudSkin = Number(L"skin", 0, 0, 15);
     } else {
-        p.petSkin = Number(L"petSkin", legacySkin, 0, SkinCount - 1);
-        p.cloudSkin = Number(L"cloudSkin", legacySkin, 0, SkinCount - 1);
+        petSkin = Number(L"petSkin", Number(L"skin", 0, 0, 15), 0, 15);
+        cloudSkin = Number(L"cloudSkin", petSkin, 0, 15);
     }
-    p.size = Number(L"size", p.size, 0, 2);
+    if (p.configVersion < 4) {
+        // v1-v3: 0-2 the original pets, 3-11 retired static art work, 12-15 the first animated themes.
+        auto migrate = [](int skin) {
+            return skin < 3 ? skin : skin == 12 ? 0 : skin >= 13 && skin <= 15 ? skin - 10 : 0;
+        };
+        petSkin = migrate(petSkin);
+        cloudSkin = migrate(cloudSkin);
+    } else if (p.configVersion < 5) {
+        // v4 showed 水灵灵 at 3; with it gone every animated theme moves down one place.
+        auto migrate = [](int skin) {
+            return skin < 3 ? skin : skin == 3 ? 0 : skin >= 4 && skin <= 9 ? skin - 1 : 0;
+        };
+        petSkin = migrate(petSkin);
+        cloudSkin = migrate(cloudSkin);
+    }
+    p.petSkin = min(SkinCount - 1, max(0, petSkin));
+    p.cloudSkin = min(SkinCount - 1, max(0, cloudSkin));
+    if (p.configVersion < 4) {
+        int legacySize = Number(L"size", 1, 0, 2);
+        p.petSize = legacySize == 0 ? 75 : legacySize == 1 ? 100 : 127;
+    } else {
+        p.petSize = Number(L"petSize", p.petSize, 40, 300);
+    }
     p.petOpacity = Number(L"petOpacity", p.petOpacity, 20, 100);
     p.seconds = Number(L"seconds", p.seconds, 1, 300);
-    p.tone = (Tone)Number(L"tone", (int)p.tone, (int)Tone::Silent, (int)Tone::Marimba);
+    p.tone = (Tone)Number(L"tone", (int)p.tone, (int)Tone::Silent, (int)Tone::ToneCount - 1);
     p.bubbleEffect = Number(L"bubbleEffect", p.bubbleEffect, 0, 3);
     p.animationMs = Number(L"animationMs", p.animationMs, 200, 3000);
-    if (p.configVersion < 2) p.seconds = 12;
+    p.gifStatic = Number(L"gifStatic", 0, 0, 1) != 0;
+    if (p.configVersion < 4 && p.seconds == 12) p.seconds = 45;
     if (p.configVersion < 3 && p.tone == Tone::Droplet) p.tone = Tone::Marimba;
     p.startupInitialized = Number(L"startupInitialized", 0, 0, 1) != 0;
     p.paused = Number(L"paused", 0, 0, 1) != 0;
@@ -77,25 +107,25 @@ bool OpenPreferences(Preferences& p) {
 
 bool SavePreferences(const Preferences& p) {
     if (!ini[0]) return false;
-    wchar_t text[2*FileNameChars + 512 + MaxRules*384], temp[FileNameChars];
+    wchar_t text[2*FileNameChars + 1024 + MaxRules*1024], temp[FileNameChars];
     wchar_t* next;
     size_t left;
     HRESULT hr = StringCchPrintfExW(text, ARRAYSIZE(text), &next, &left, 0,
-        L"\xfeff[SipPet]\r\nversion=3\r\nruleCount=%d\r\npetSkin=%d\r\ncloudSkin=%d\r\nsize=%d\r\n"
+        L"\xfeff[SipPet]\r\nversion=5\r\nruleCount=%d\r\npetSkin=%d\r\ncloudSkin=%d\r\npetSize=%d\r\n"
         L"petOpacity=%d\r\n"
-        L"seconds=%d\r\ntone=%d\r\nbubbleEffect=%d\r\nanimationMs=%d\r\n"
+        L"seconds=%d\r\ntone=%d\r\nbubbleEffect=%d\r\nanimationMs=%d\r\ngifStatic=%d\r\n"
         L"startupInitialized=%d\r\npaused=%d\r\nclickThrough=%d\r\nx=%d\r\ny=%d\r\npet=%s\r\ncloud=%s\r\n",
-        p.ruleCount, p.petSkin, p.cloudSkin, p.size, p.petOpacity,
-        p.seconds, (int)p.tone, p.bubbleEffect, p.animationMs,
+        p.ruleCount, p.petSkin, p.cloudSkin, p.petSize, p.petOpacity,
+        p.seconds, (int)p.tone, p.bubbleEffect, p.animationMs, p.gifStatic,
         p.startupInitialized, p.paused, p.clickThrough, p.x, p.y, p.petFile, p.cloudFile);
     for (int i = 0; SUCCEEDED(hr) && i < p.ruleCount; ++i) {
         const auto& r = p.rules[i];
-        wchar_t times[256];
+        wchar_t times[256], slots[32];
         FormatTimes(r, times, ARRAYSIZE(times));
+        StringCchPrintfW(slots, ARRAYSIZE(slots), L"%016llX", (unsigned long long)r.slots);
         hr = StringCchPrintfExW(next, left, &next, &left, 0,
-            L"\r\n[Rule%d]\r\nfixed=%d\r\ninterval=%d\r\nweekdays=%d\r\n"
-            L"start=%02d:%02d\r\nend=%02d:%02d\r\ntimes=%s\r\n", i+1,
-            r.fixed, r.interval, r.weekdays, r.start/60, r.start%60, r.end/60, r.end%60, times);
+            L"\r\n[Rule%d]\r\nfixed=%d\r\ninterval=%d\r\nweekdays=%d\r\nslots=%s\r\ntimes=%s\r\n",
+            i+1, r.fixed, r.interval, r.weekdays, slots, times);
     }
     if (FAILED(hr) || FAILED(StringCchPrintfW(temp, ARRAYSIZE(temp), L"%s.new", ini))) return false;
     HANDLE file = CreateFileW(temp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);

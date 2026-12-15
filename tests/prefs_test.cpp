@@ -12,16 +12,19 @@ int wmain() {
     assert(SetEnvironmentVariableW(L"LOCALAPPDATA", work));
     Preferences p;
     assert(!OpenPreferences(p));
-    assert(p.tone == Tone::Marimba && p.petOpacity == 100);
+    assert(p.tone == Tone::Marimba && p.petOpacity == 100 && p.seconds == 45);
     p.ruleCount = 2;
     p.rules[0].interval = 17;
     p.rules[1].fixed = true;
     p.rules[1].weekdays = 96;
     assert(ParseTimes(L"10:05，15:30", p.rules[1]));
+    p.rules[1].slots = MaskForRange(10 * 60 + 30, 13 * 60) | MaskForRange(15 * 60, 18 * 60);
     p.x = -2810;
     p.y = 208;
     p.petSkin = 2;
-    p.cloudSkin = 5;
+    p.cloudSkin = 2;
+    p.petSize = 180;
+    p.gifStatic = true;
     p.petOpacity = 64;
     p.tone = Tone::Chime;
     p.paused = true;
@@ -32,12 +35,15 @@ int wmain() {
     assert(OpenPreferences(roundTrip));
     assert(roundTrip.ruleCount == 2 && roundTrip.rules[0].interval == 17);
     assert(roundTrip.rules[1].fixed && roundTrip.rules[1].weekdays == 96);
+    assert(roundTrip.rules[1].slots == p.rules[1].slots);
+    assert(roundTrip.rules[1].slots == (MaskForRange(10 * 60 + 30, 13 * 60) | MaskForRange(15 * 60, 18 * 60)));
     assert(roundTrip.rules[1].count == 2 && roundTrip.rules[1].times[0] == 605 && roundTrip.rules[1].times[1] == 930);
     assert(roundTrip.x == -2810 && roundTrip.y == 208 && roundTrip.paused);
-    assert(roundTrip.petSkin == 2 && roundTrip.cloudSkin == 5);
+    assert(roundTrip.petSkin == 2 && roundTrip.cloudSkin == 2);
     assert(roundTrip.petOpacity == 64 && roundTrip.tone == Tone::Chime && roundTrip.clickThrough);
+    assert(roundTrip.petSize == 180 && roundTrip.gifStatic);
     assert(!wcscmp(roundTrip.cloudFile, p.cloudFile));
-    assert(roundTrip.configVersion == 3 && roundTrip.bubbleEffect == 0 && roundTrip.animationMs == 800);
+    assert(roundTrip.configVersion == 5 && roundTrip.bubbleEffect == 0 && roundTrip.animationMs == 800);
     p.seconds = 29;
     assert(SavePreferences(p) && OpenPreferences(roundTrip) && roundTrip.seconds == 29);
 
@@ -46,9 +52,18 @@ int wmain() {
     assert(WritePrivateProfileStringW(L"SipPet", L"skin", L"7", L"SipPet\\settings.ini"));
     assert(WritePrivateProfileStringW(L"SipPet", L"tone", L"1", L"SipPet\\settings.ini"));
     Preferences migrated;
+    assert(WritePrivateProfileStringW(L"SipPet", L"seconds", L"12", L"SipPet\\settings.ini"));
     assert(OpenPreferences(migrated));
-    assert(migrated.petSkin == 7 && migrated.cloudSkin == 7);
-    assert(migrated.tone == Tone::Marimba);
+    assert(migrated.petSkin == 0 && migrated.cloudSkin == 0);
+    assert(migrated.petSize == 100 && migrated.seconds == 45);
+
+    // Version 4 listed 水灵灵 at 3. It is gone, so the animated themes shift down one place.
+    assert(WritePrivateProfileStringW(L"SipPet", L"version", L"4", L"SipPet\\settings.ini"));
+    assert(WritePrivateProfileStringW(L"SipPet", L"petSkin", L"7", L"SipPet\\settings.ini"));
+    assert(WritePrivateProfileStringW(L"SipPet", L"cloudSkin", L"3", L"SipPet\\settings.ini"));
+    Preferences shifted;
+    assert(OpenPreferences(shifted));
+    assert(shifted.petSkin == 6 && shifted.cloudSkin == 0);
 
     // Redirect HKCU for this test process. The account's real Run key is untouched.
     wchar_t name[100];

@@ -10,13 +10,14 @@ struct Preferences {
     int ruleCount = 1;
     int petSkin = 0;
     int cloudSkin = 0;
-    int size = 1;
+    int petSize = 100; // Percent of the original standard size, 40..300.
     int petOpacity = 100;
-    int seconds = 12;
+    int seconds = 45;
     Tone tone = Tone::Marimba;
     int bubbleEffect = 0;
     int animationMs = 800;
-    int configVersion = 3;
+    int configVersion = 5;
+    bool gifStatic = false;
     bool startupInitialized = false;
     bool paused = false;
     bool clickThrough = false;
